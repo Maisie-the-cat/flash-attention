@@ -3,7 +3,7 @@ import re
 import torch
 import pytest
 
-from transformers import GPTJConfig
+from transformers import GPTJConfig, AutoTokenizer
 from transformers.models.gptj.modeling_gptj import GPTJForCausalLM
 
 from flash_attn.models.gpt import GPTLMHeadModel
@@ -37,7 +37,6 @@ def test_gptj_optimized(model_name):
     config.fused_bias_fc = True
     config.fused_mlp = True
     config.fused_dropout_add_ln = False  # We don't support parallel block yet
-    # Only prenorm supports residual_in_fp32
     config.residual_in_fp32 = True
 
     model = GPTLMHeadModel.from_pretrained(model_name, config, device=device, dtype=dtype)
@@ -46,22 +45,24 @@ def test_gptj_optimized(model_name):
     torch.manual_seed(0)
     batch_size = 2
     max_seqlen = 256
-    seqlens = torch.randint(max_seqlen // 2, max_seqlen + 1, (batch_size,), device='cuda')
+    seqlens = torch.randint(max_seqlen // 2, max_seqlen + 1, (batch_size,), device=device)
     input_ids = torch.randint(0, config.vocab_size, (batch_size, max_seqlen), dtype=torch.long,
-                              device='cuda')
+                              device=device)
     with torch.no_grad():
         out = model.transformer(input_ids)
         logits = model(input_ids).logits
     del model
 
-    model_ref = GPTJForCausalLM.from_pretrained(model_name).to(device=device)
+    # Without device_map, the model is loaded on the CPU, which is very slow
+    model_ref = GPTJForCausalLM.from_pretrained(model_name, device_map={"": device})
     model_ref.eval()
     with torch.no_grad():
         out_ref = model_ref.transformer(input_ids).last_hidden_state
         logits_ref = model_ref(input_ids).logits
     del model_ref
 
-    model_hf = GPTJForCausalLM.from_pretrained(model_name, torch_dtype=dtype).to(device=device)
+    model_hf = GPTJForCausalLM.from_pretrained(model_name, torch_dtype=dtype,
+                                               device_map={"": device})
     model_hf.eval()
     out_hf = model_hf.transformer(input_ids).last_hidden_state
     logits_hf = model_hf(input_ids).logits
